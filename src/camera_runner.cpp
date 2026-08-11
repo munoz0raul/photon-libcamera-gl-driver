@@ -24,6 +24,9 @@
 #include <memory>
 #include <unordered_map>
 #include <utility>
+#include <fcntl.h>
+#include <gbm.h>
+#include <EGL/eglext.h>
 
 #ifdef __cpp_lib_latch
 #include <latch>
@@ -50,22 +53,115 @@ static double approxRollingAverage(double avg, double new_sample) {
     return avg;
 }
 
+
+static std::string findDmaHeap() {
+    for (const auto& heap : {"/dev/dma_heap/linux,cma", "/dev/dma_heap/system"}) {
+        int fd = open(heap, O_RDWR, 0);
+        if (fd >= 0) {
+            close(fd);
+            return heap;
+        }
+    }
+    return "/dev/dma_heap/system";
+}
+
 CameraRunner::CameraRunner(int width, int height, int rotation,
                            std::shared_ptr<libcamera::Camera> cam)
     : m_camera(std::move(cam)), m_width(width), m_height(height),
       grabber(m_camera, m_width, m_height, rotation),
       m_thresholder(m_width, m_height, grabber.model()),
-      allocer("/dev/dma_heap/linux,cma") {
+      allocer(findDmaHeap()) {
 
     grabber.setOnData(
         [&](libcamera::Request *request) { camera_queue.push(request); });
 
-    fds = {allocer.alloc_buf_fd(m_width * m_height * 4),
-           allocer.alloc_buf_fd(m_width * m_height * 4),
-           allocer.alloc_buf_fd(m_width * m_height * 4)};
+    // Allocate output DMA-BUF fds for the GL thresholder.
+    // Adreno cannot import /dev/dma_heap/system buffers via EGL DMA-BUF.
+    // Use GBM (GPU-accessible) allocation instead; fall back to DMA heap for RPi.
+    {
+        auto *gbm = m_thresholder.gbmDevice();
+        bool gbm_ok = false;
+        if (gbm) {
+            // Try RENDERING|LINEAR first, then RENDERING alone
+            const uint32_t flag_sets[] = {
+                GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR,
+                GBM_BO_USE_RENDERING,
+            };
+            for (auto flags : flag_sets) {
+                if (gbm_ok) break;
+                std::vector<int> gbm_fds;
+                bool ok = true;
+                for (int i = 0; i < 3 && ok; i++) {
+                    auto *bo = gbm_bo_create(gbm, (uint32_t)m_width, (uint32_t)m_height,
+                                             GBM_FORMAT_ABGR8888, flags);
+                    if (!bo) { ok = false; break; }
+                    int fd = gbm_bo_get_fd(bo);
+                    // The DRM PRIME fd holds an independent reference; BO handle can be released
+                    gbm_bo_destroy(bo);
+                    if (fd < 0) { ok = false; break; }
+                    gbm_fds.push_back(fd);
+                }
+                if (ok && gbm_fds.size() == 3) {
+                    fds = {gbm_fds[0], gbm_fds[1], gbm_fds[2]};
+                    gbm_ok = true;
+                    std::fprintf(stderr, "CameraRunner: GBM buffer allocation OK (flags=0x%x)\n", flags);
+                } else {
+                    for (auto f : gbm_fds) close(f);
+                }
+            }
+        }
+        if (!gbm_ok) {
+            std::fprintf(stderr, "CameraRunner: GBM allocation failed, falling back to DMA heap\n");
+            fds = {allocer.alloc_buf_fd(m_width * m_height * 4),
+                   allocer.alloc_buf_fd(m_width * m_height * 4),
+                   allocer.alloc_buf_fd(m_width * m_height * 4)};
+        }
+    }
+
+    // Allocate a GBM-backed input buffer for copying camera frames into.
+    // libcamera simple-pipeline allocates from /dev/dma_heap/system which
+    // Adreno cannot import via EGL DMA-BUF; CPU-copy into this GPU buffer.
+    {
+        auto *gbm = m_thresholder.gbmDevice();
+        if (gbm) {
+            m_gbm_input_bo = gbm_bo_create(gbm, (uint32_t)m_width, (uint32_t)m_height,
+                                           GBM_FORMAT_ABGR8888,
+                                           GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
+            if (!m_gbm_input_bo) {
+                m_gbm_input_bo = gbm_bo_create(gbm, (uint32_t)m_width, (uint32_t)m_height,
+                                               GBM_FORMAT_ABGR8888, GBM_BO_USE_RENDERING);
+            }
+            if (m_gbm_input_bo) {
+                uint32_t stride_out = 0;
+                void *map_data = nullptr;
+                m_gbm_input_ptr = gbm_bo_map(m_gbm_input_bo, 0, 0,
+                                             m_width, m_height,
+                                             GBM_BO_TRANSFER_WRITE,
+                                             &stride_out, &map_data);
+                m_gbm_map_data = map_data;
+                if (!m_gbm_input_ptr || m_gbm_input_ptr == MAP_FAILED) {
+                    m_gbm_input_ptr = nullptr;
+                }
+                m_gbm_input_fd = gbm_bo_get_fd(m_gbm_input_bo);
+                std::fprintf(stderr,
+                    "CameraRunner: GBM input buffer OK (ptr=%p fd=%d)\n",
+                    m_gbm_input_ptr, m_gbm_input_fd);
+            }
+        }
+    }
 }
 
 CameraRunner::~CameraRunner() {
+    if (m_gbm_input_bo) {
+        if (m_gbm_input_ptr) {
+            gbm_bo_unmap(m_gbm_input_bo, m_gbm_map_data);
+            m_gbm_input_ptr = nullptr;
+            m_gbm_map_data = nullptr;
+        }
+        if (m_gbm_input_fd >= 0) { close(m_gbm_input_fd); m_gbm_input_fd = -1; }
+        gbm_bo_destroy(m_gbm_input_bo);
+        m_gbm_input_bo = nullptr;
+    }
     for (auto i : fds) {
         close(i);
     }
@@ -102,22 +198,54 @@ bool CameraRunner::start() {
                               .at(grabber.streamConfiguration().stream())
                               ->planes();
 
-            std::array<GlHsvThresholder::DmaBufPlaneData, 3> yuv_data{{
-                {planes[0].fd.get(), static_cast<EGLint>(planes[0].offset),
-                 static_cast<EGLint>(stride)},
-                {planes[1].fd.get(), static_cast<EGLint>(planes[1].offset),
-                 static_cast<EGLint>(stride / 2)},
-                {planes[2].fd.get(), static_cast<EGLint>(planes[2].offset),
-                 static_cast<EGLint>(stride / 2)},
-            }};
+            // Simple-pipeline (Qualcomm) outputs single-plane ABGR8888;
+            // RPi pipeline outputs 3-plane YUV420. Handle both.
+            std::array<GlHsvThresholder::DmaBufPlaneData, 3> yuv_data;
+            if (planes.size() >= 3) {
+                yuv_data = {{
+                    {planes[0].fd.get(), static_cast<EGLint>(planes[0].offset),
+                     static_cast<EGLint>(stride)},
+                    {planes[1].fd.get(), static_cast<EGLint>(planes[1].offset),
+                     static_cast<EGLint>(stride / 2)},
+                    {planes[2].fd.get(), static_cast<EGLint>(planes[2].offset),
+                     static_cast<EGLint>(stride / 2)},
+                }};
+            } else {
+                // Single-plane ABGR8888 (Qualcomm simple-ISP pipeline).
+                // libcamera allocates frames from /dev/dma_heap/system which
+                // Adreno cannot import via EGL DMA-BUF.  CPU-copy into the
+                // pre-allocated GBM-backed input buffer when available.
+                int input_fd = planes[0].fd.get();
+                if (m_gbm_input_ptr && m_gbm_input_fd >= 0) {
+                    const size_t frame_bytes = (size_t)stride * m_height;
+                    void *src_ptr = mmap(nullptr, frame_bytes, PROT_READ,
+                                        MAP_SHARED, planes[0].fd.get(),
+                                        planes[0].offset);
+                    if (src_ptr && src_ptr != MAP_FAILED) {
+                        std::memcpy(m_gbm_input_ptr, src_ptr, frame_bytes);
+                        munmap(src_ptr, frame_bytes);
+                        input_fd = m_gbm_input_fd;
+                    }
+                }
+                yuv_data = {{
+                    {input_fd, 0, static_cast<EGLint>(stride)},
+                    {input_fd, 0, static_cast<EGLint>(stride)},
+                    {input_fd, 0, static_cast<EGLint>(stride)},
+                }};
+            }
 
             auto begintime = steady_clock::now();
 
             auto type = static_cast<ProcessType>(m_shaderIdx.load());
 
+            // For single-plane ABGR8888 (simple pipeline), YCbCr encoding/range
+            // are irrelevant; encodingFromColorspace throws on ColorSpace::Srgb.
+            const bool single_plane = (planes.size() < 3);
+            EGLint encoding = single_plane ? EGL_ITU_REC601_EXT : encodingFromColorspace(colorspace);
+            EGLint range    = single_plane ? EGL_YUV_NARROW_RANGE_EXT : rangeFromColorspace(colorspace);
+
             int out = m_thresholder.testFrame(
-                yuv_data, encodingFromColorspace(colorspace),
-                rangeFromColorspace(colorspace), type);
+                yuv_data, encoding, range, type);
 
             if (out != 0) {
                 /*

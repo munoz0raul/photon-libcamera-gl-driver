@@ -42,9 +42,10 @@ static constexpr const char *NONE_FRAGMENT_SOURCE =
         ""
         "uniform samplerExternalOES tex;"
         ""
+        "uniform bool swap_rb;"
         "void main(void) {"
         "    vec3 color = texture2D(tex, texcoord).rgb;"
-        "    gl_FragColor = vec4(color.bgr, 0);"
+        "    gl_FragColor = vec4(swap_rb ? color.bgr : color.rgb, 0);"
         "}";
 
 
@@ -85,9 +86,11 @@ static constexpr const char *HSV_FRAGMENT_SOURCE =
         "  }"
         "}"
         ""
+        "uniform bool swap_rb;"
         "void main(void) {"
         "  vec3 col = texture2D(tex, texcoord).rgb;"
-        "  gl_FragColor = vec4(col.bgr, int(inRange(rgb2hsv(col))));"
+        "  vec3 out_col = swap_rb ? col.bgr : col.rgb;"
+        "  gl_FragColor = vec4(out_col, int(inRange(rgb2hsv(col))));"
         "}";
 
 

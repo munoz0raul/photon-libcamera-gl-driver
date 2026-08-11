@@ -34,6 +34,7 @@
 
 #include "camera_model.h"
 #include "headless_opengl.h"
+#include <gbm.h>
 
 enum class ProcessType : int32_t {
     None = 0,
@@ -75,6 +76,10 @@ class GlHsvThresholder {
      */
     void setHsvThresholds(double hl, double sl, double vl, double hu, double su,
                           double vu, bool hueInverted);
+
+
+    // Expose the GBM device so callers can allocate GPU-accessible DMA-BUFs
+    struct gbm_device *gbmDevice() const { return m_status.gbmDevice; }
 
   private:
     int m_width;
