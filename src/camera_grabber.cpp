@@ -20,6 +20,7 @@
 #include <libcamera/control_ids.h>
 #include <libcamera/property_ids.h>
 
+#include <chrono>
 #include <cstdio>
 #include <iostream>
 #include <stdexcept>
@@ -38,7 +39,7 @@ CameraGrabber::CameraGrabber(std::shared_ptr<libcamera::Camera> camera,
     auto &cprp = m_camera->properties();
     auto model = cprp.get(libcamera::properties::Model);
     if (model) {
-        m_model = stringToModel(model.value());
+        m_model = stringToModel(std::string(model.value()));
     } else {
         m_model = Unknown;
     }
@@ -112,6 +113,10 @@ CameraGrabber::~CameraGrabber() {
 }
 
 void CameraGrabber::requestComplete(libcamera::Request *request) {
+    // Decrement pending count regardless of status (cancelled or complete)
+    if (m_pendingRequests.fetch_sub(1) <= 1) {
+        m_drainCv.notify_all();
+    }
     if (request->status() == libcamera::Request::RequestCancelled) {
         return;
     }
@@ -133,7 +138,9 @@ void CameraGrabber::requeueRequest(libcamera::Request *request) {
 
         setControls(request);
 
+        ++m_pendingRequests;
         if (m_camera->queueRequest(request) < 0) {
+            --m_pendingRequests;
             throw std::runtime_error("failed to queue request");
         }
     }
@@ -209,17 +216,27 @@ bool CameraGrabber::startAndQueue() {
     }
 
     // TODO: HANDLE THIS BETTER
+    int queued = 0;
     for (auto &request : m_requests) {
         setControls(request.get());
         if (m_camera->queueRequest(request.get()) < 0) {
             return false; // failed to queue request
         }
+        ++queued;
     }
+    m_pendingRequests.store(queued);
     return true;
 }
 
 void CameraGrabber::stop() {
     running = false;
+    // libcamera 0.6 asserts queuedRequests_.empty() inside PipelineHandler::stop().
+    // Wait for all in-flight requests to return via requestComplete() first.
+    {
+        std::unique_lock<std::mutex> lock(m_drainMutex);
+        m_drainCv.wait_for(lock, std::chrono::seconds(2),
+                           [this] { return m_pendingRequests.load() <= 0; });
+    }
     m_camera->stop();
 }
 
