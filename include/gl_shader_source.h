@@ -171,9 +171,13 @@ static constexpr const char *THRESHOLDING_FRAGMENT_SOURCE =
         "void main(void) {"
         "  float max_so_far = 0.0;"
         "  float min_so_far = 1.0;"
-        "  for (int i = -1; i <= 1; i++) {"
-        "    for(int j = -1; j <= 1; j++) {"
-        "      vec2 offset = vec2(float(i), float(j)) / tile_resolution;"
+        // Adreno GLES compiler 1.877.2 (E031.51.05.00) aborts in its LLVM
+        // ScalarEvolution pass on a loop whose int induction variable starts
+        // negative. Iterate 0..2 and shift by -1.0 in float space instead --
+        // mathematically identical 3x3 neighbourhood, no negative int IV.
+        "  for (int i = 0; i < 3; i++) {"
+        "    for(int j = 0; j < 3; j++) {"
+        "      vec2 offset = vec2(float(i) - 1.0, float(j) - 1.0) / tile_resolution;"
         "      vec2 cur = texture2D(tiles, texcoord + offset).xy;"
         "      max_so_far = max(max_so_far, cur.x);"
         "      min_so_far = min(min_so_far, cur.y);"
