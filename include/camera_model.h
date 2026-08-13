@@ -28,6 +28,7 @@ enum CameraModel {
     IMX477, // Picam HQ
     OV9281,
     OV7251,
+    IMX577, // Qualcomm IQ-8275 EVK
     Unknown
 };
 CameraModel stringToModel(const std::string &model);

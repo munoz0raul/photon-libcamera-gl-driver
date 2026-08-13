@@ -26,6 +26,7 @@ public class LibCameraJNI {
         IMX477, // Picam HQ
         OV9281,
         OV7251,
+        IMX577, // Qualcomm IQ-8275 EVK
         Unknown;
 
         public String getFriendlyName() {
@@ -44,16 +45,13 @@ public class LibCameraJNI {
                     return "OV9281";
                 case OV7251:
                     return "OV7251";
+                case IMX577:
+                    return "IMX577 (IQ-8275)";
                 case Unknown:
                 default:
                     return "Unknown Camera";
             }
         }
-    }
-
-    public static SensorModel getSensorModel(long r_ptr) {
-        int model = getSensorModelRaw(r_ptr);
-        return SensorModel.values()[model];
     }
 
     public static SensorModel getSensorModel(String name) {
@@ -66,8 +64,6 @@ public class LibCameraJNI {
     }
 
     private static native boolean isLibraryWorking();
-
-    public static native int getSensorModelRaw(long r_ptr);
 
     public static native int getSensorModelRaw(String name);
 

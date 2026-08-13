@@ -47,10 +47,17 @@ file(
 set(OPENCV_INCLUDE_PATH ${opencv_header_SOURCE_DIR})
 message("Depending on opencv ${OPENCV_LIB_PATH} / ${OPENCV_INCLUDE_PATH}")
 
-find_package(JNI REQUIRED COMPONENTS JVM)
+if(NOT JNI_INCLUDE_DIRS)
+    find_package(JNI REQUIRED COMPONENTS JVM)
+else()
+    message(STATUS "Using externally provided JNI_INCLUDE_DIRS: ${JNI_INCLUDE_DIRS}")
+endif()
 
 set(FAST_FLAGS "-Ofast -ftree-vectorize -fPIC")
 add_definitions(${FAST_FLAGS})
+
+set(CMAKE_INSTALL_RPATH "$ORIGIN")
+set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
 
 add_library(
     photonlibcamera

@@ -102,4 +102,10 @@ class CameraRunner {
 
     std::atomic<bool> m_copyInput;
     std::atomic<bool> m_copyOutput;
+
+    // GBM-backed input buffer for GPU-importable camera frames (Qualcomm path)
+    struct gbm_bo *m_gbm_input_bo = nullptr;
+    int            m_gbm_input_fd = -1;
+    void          *m_gbm_input_ptr = nullptr;
+    void          *m_gbm_map_data  = nullptr;
 };

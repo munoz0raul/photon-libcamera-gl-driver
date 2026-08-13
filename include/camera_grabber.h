@@ -18,6 +18,9 @@
 #pragma once
 
 #include <libcamera/camera.h>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <libcamera/framebuffer_allocator.h>
 
 #include <functional>
@@ -76,6 +79,11 @@ class CameraGrabber {
 
     CameraSettings m_settings{};
     bool running = false;
+
+    // For libcamera 0.6 drain: track in-flight requests before stop()
+    std::atomic<int> m_pendingRequests{0};
+    std::mutex m_drainMutex;
+    std::condition_variable m_drainCv;
 
     void setControls(libcamera::Request *request);
 };

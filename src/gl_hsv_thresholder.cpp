@@ -352,7 +352,10 @@ int GlHsvThresholder::testFrame(
 
     // Begin code setup that does not change with type
 
-    EGLint attribs[] = {EGL_WIDTH,
+    // Detect single-plane ABGR8888 (simple pipeline, Qualcomm) vs 3-plane YUV420 (RPi)
+    const bool single_plane = (yuv_plane_data[0].fd == yuv_plane_data[1].fd);
+
+    EGLint attribs_yuv[] = {EGL_WIDTH,
                         m_width,
                         EGL_HEIGHT,
                         m_height,
@@ -382,8 +385,23 @@ int GlHsvThresholder::testFrame(
                         range,
                         EGL_NONE};
 
+    EGLint attribs_abgr[] = {EGL_WIDTH,
+                        m_width,
+                        EGL_HEIGHT,
+                        m_height,
+                        EGL_LINUX_DRM_FOURCC_EXT,
+                        DRM_FORMAT_ABGR8888,
+                        EGL_DMA_BUF_PLANE0_FD_EXT,
+                        yuv_plane_data[0].fd,
+                        EGL_DMA_BUF_PLANE0_OFFSET_EXT,
+                        yuv_plane_data[0].offset,
+                        EGL_DMA_BUF_PLANE0_PITCH_EXT,
+                        yuv_plane_data[0].pitch,
+                        EGL_NONE};
+
     auto image = eglCreateImageKHR(m_display, EGL_NO_CONTEXT,
-                                   EGL_LINUX_DMA_BUF_EXT, nullptr, attribs);
+                                   EGL_LINUX_DMA_BUF_EXT, nullptr,
+                                   single_plane ? attribs_abgr : attribs_yuv);
     EGLERROR();
     if (!image) {
         throw std::runtime_error("failed to import fd " +
@@ -419,6 +437,13 @@ int GlHsvThresholder::testFrame(
     GLERROR();
     glUniform1i(glGetUniformLocation(initial_program, "tex"), 0);
     GLERROR();
+    // For ABGR8888 (single-plane, simple SW-ISP), EGL gives true RGB order.
+    // YUV420 (multi-plane) comes out BGR-ordered on this GPU, so needs swap.
+    auto swap_rb_loc = glGetUniformLocation(initial_program, "swap_rb");
+    if (swap_rb_loc >= 0) {
+        glUniform1i(swap_rb_loc, single_plane ? 0 : 1);
+        GLERROR();
+    }
 
     if (type == ProcessType::Hsv) {
         auto lll = glGetUniformLocation(initial_program, "lowerThresh");

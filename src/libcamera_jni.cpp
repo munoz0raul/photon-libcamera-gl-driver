@@ -117,7 +117,7 @@ Java_org_photonvision_raspi_LibCameraJNI_createCamera
     return ret;
 }
 
-JNIEXPORT jint Java_org_photonvision_raspi_LibCameraJNI_getSensorModelRaw(
+JNIEXPORT jint JNICALL Java_org_photonvision_raspi_LibCameraJNI_getSensorModelRaw(
     JNIEnv *env, jclass, jstring name) {
 
     std::vector<std::shared_ptr<libcamera::Camera>> cameras = GetAllCameraIDs();
@@ -137,7 +137,7 @@ JNIEXPORT jint Java_org_photonvision_raspi_LibCameraJNI_getSensorModelRaw(
             // c->id().c_str(), model.value().c_str());
             if (model) {
                 model_enum =
-                    reinterpret_cast<CameraModel>(stringToModel(model.value()));
+                    reinterpret_cast<CameraModel>(stringToModel(std::string(model.value())));
             }
 
             break;
